@@ -1,0 +1,161 @@
+[
+  {
+    "id": "count_customers",
+    "question": "How many customers are there?",
+    "reference_sql": "SELECT COUNT(*) AS customer_count FROM customers",
+    "expected": [[8]]
+  },
+  {
+    "id": "uk_customers",
+    "question": "List the name and email of all customers from the United Kingdom.",
+    "reference_sql": "SELECT name, email FROM customers WHERE country = 'United Kingdom'",
+    "expected": [["Alice Johnson", "alice@example.com"]]
+  },
+  {
+    "id": "customer_countries",
+    "question": "List each country that customers come from, without duplicates.",
+    "reference_sql": "SELECT DISTINCT country FROM customers ORDER BY country",
+    "expected": [
+      ["Brazil"],
+      ["Canada"],
+      ["China"],
+      ["Greece"],
+      ["Japan"],
+      ["Morocco"],
+      ["United Kingdom"],
+      ["United States"]
+    ]
+  },
+  {
+    "id": "electronics_count",
+    "question": "How many products are in the Electronics category?",
+    "reference_sql": "SELECT COUNT(*) AS product_count FROM products WHERE category = 'Electronics'",
+    "expected": [[3]]
+  },
+  {
+    "id": "most_expensive_product",
+    "question": "What is the name and price of the most expensive product?",
+    "reference_sql": "SELECT name, unit_price FROM products ORDER BY unit_price DESC LIMIT 1",
+    "expected": [["Standing Desk", 349.0]]
+  },
+  {
+    "id": "order_count",
+    "question": "How many orders are there in total?",
+    "reference_sql": "SELECT COUNT(*) AS order_count FROM orders",
+    "expected": [[17]]
+  },
+  {
+    "id": "completed_orders",
+    "question": "How many orders have the status 'completed'?",
+    "reference_sql": "SELECT COUNT(*) AS completed_orders FROM orders WHERE status = 'completed'",
+    "expected": [[7]]
+  },
+  {
+    "id": "completed_revenue",
+    "question": "What is the total revenue from completed orders?",
+    "reference_sql": "SELECT ROUND(SUM(total_amount), 2) AS revenue FROM orders WHERE status = 'completed'",
+    "expected": [[1764.21]]
+  },
+  {
+    "id": "average_order_value",
+    "question": "What is the average order value across all orders?",
+    "reference_sql": "SELECT ROUND(AVG(total_amount), 2) AS avg_order_value FROM orders",
+    "expected": [[381.36]]
+  },
+  {
+    "id": "top_products_by_quantity",
+    "question": "Which three products have sold the most units across all orders? Return the product name and total units sold.",
+    "reference_sql": "SELECT p.name, SUM(oi.quantity) AS units_sold FROM order_items oi JOIN products p ON p.id = oi.product_id GROUP BY p.id, p.name ORDER BY units_sold DESC, p.name LIMIT 3",
+    "expected": [
+      ["Desk Lamp", 14],
+      ["Noise-Cancelling Headphones", 12],
+      ["USB-C Hub", 10]
+    ]
+  },
+  {
+    "id": "revenue_by_category",
+    "question": "What is the revenue per product category from completed orders, based on item quantity and unit price?",
+    "reference_sql": "SELECT p.category, ROUND(SUM(oi.quantity * oi.unit_price), 2) AS revenue FROM order_items oi JOIN products p ON p.id = oi.product_id JOIN orders o ON o.id = oi.order_id WHERE o.status = 'completed' GROUP BY p.category ORDER BY revenue DESC, p.category",
+    "expected": [
+      ["Electronics", 1093.48],
+      ["Furniture", 632.75],
+      ["Lifestyle", 37.98]
+    ]
+  },
+  {
+    "id": "monthly_revenue_2024",
+    "question": "Show the monthly revenue from completed orders in 2024, ordered by month.",
+    "reference_sql": "SELECT strftime('%Y-%m', order_date) AS month, ROUND(SUM(total_amount), 2) AS revenue FROM orders WHERE status = 'completed' AND order_date >= '2024-01-01' AND order_date < '2025-01-01' GROUP BY month ORDER BY month",
+    "expected": [
+      ["2024-01", 199.5],
+      ["2024-02", 45.0],
+      ["2024-04", 378.23],
+      ["2024-08", 232.5],
+      ["2024-10", 199.5],
+      ["2024-11", 277.48],
+      ["2024-12", 432.0]
+    ]
+  },
+  {
+    "id": "customers_more_than_two_orders",
+    "question": "List customers who have placed more than two orders, with their order count.",
+    "reference_sql": "SELECT c.name, COUNT(*) AS order_count FROM customers c JOIN orders o ON o.customer_id = c.id GROUP BY c.id, c.name HAVING COUNT(*) > 2 ORDER BY c.name",
+    "expected": [
+      ["Alice Johnson", 3],
+      ["Bruno Silva", 3],
+      ["Hana Sato", 3]
+    ]
+  },
+  {
+    "id": "orders_by_status",
+    "question": "How many orders are there for each status?",
+    "reference_sql": "SELECT status, COUNT(*) AS order_count FROM orders GROUP BY status ORDER BY status",
+    "expected": [
+      ["cancelled", 2],
+      ["completed", 7],
+      ["pending", 2],
+      ["shipped", 6]
+    ]
+  },
+  {
+    "id": "latest_order",
+    "question": "What is the most recent order date?",
+    "reference_sql": "SELECT MAX(order_date) AS latest_order_date FROM orders",
+    "expected": [["2024-12-25"]]
+  },
+  {
+    "id": "q1_2023_signups",
+    "question": "List the name and signup date of customers who signed up in the first quarter of 2023, ordered by signup date.",
+    "reference_sql": "SELECT name, signup_date FROM customers WHERE signup_date >= '2023-01-01' AND signup_date < '2023-04-01' ORDER BY signup_date",
+    "expected": [
+      ["Alice Johnson", "2023-01-15"],
+      ["Bruno Silva", "2023-02-03"],
+      ["Chen Wei", "2023-02-21"],
+      ["Diana Prince", "2023-03-10"]
+    ]
+  },
+  {
+    "id": "top_country_revenue",
+    "question": "Which country generated the highest revenue from completed orders? Return the country and revenue.",
+    "reference_sql": "SELECT c.country, ROUND(SUM(o.total_amount), 2) AS revenue FROM customers c JOIN orders o ON o.customer_id = c.id WHERE o.status = 'completed' GROUP BY c.country ORDER BY revenue DESC, c.country LIMIT 1",
+    "expected": [["Morocco", 432.0]]
+  },
+  {
+    "id": "alice_orders",
+    "question": "How many orders did Alice Johnson place?",
+    "reference_sql": "SELECT COUNT(*) AS order_count FROM orders o JOIN customers c ON c.id = o.customer_id WHERE c.name = 'Alice Johnson'",
+    "expected": [[3]]
+  },
+  {
+    "id": "average_product_price",
+    "question": "What is the average product price across all products?",
+    "reference_sql": "SELECT ROUND(AVG(unit_price), 2) AS avg_price FROM products",
+    "expected": [[127.87]]
+  },
+  {
+    "id": "usb_hub_units",
+    "question": "How many units of the USB-C Hub have been sold across all orders?",
+    "reference_sql": "SELECT SUM(oi.quantity) AS units_sold FROM order_items oi JOIN products p ON p.id = oi.product_id WHERE p.name = 'USB-C Hub'",
+    "expected": [[10]]
+  }
+]

@@ -45,6 +45,8 @@ Rules:
 - Return ONE statement that starts with SELECT or WITH. Never use INSERT, \
 UPDATE, DELETE, DROP, ALTER, CREATE, PRAGMA, or multiple statements.
 - Only reference tables and columns that exist in the schema.
+- Select only the columns the question asks for; do not include surrogate IDs \
+or helper columns unless they are requested.
 - Give computed columns clear aliases.
 - Do not add a LIMIT unless the question asks for a specific number of rows.
 - Return ONLY the SQL query, with no markdown fences and no explanation.

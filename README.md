@@ -1,5 +1,7 @@
 # Data Agent
 
+[![tests](https://github.com/aliii-codes/text-to-sql-agent/actions/workflows/tests.yml/badge.svg)](https://github.com/aliii-codes/text-to-sql-agent/actions/workflows/tests.yml)
+
 A small text-to-SQL analytics agent built with **LangGraph**, **LangChain**, and
 **Groq**. Ask a plain-English question; the agent inspects a SQLite database,
 writes a read-only SQL query, executes it, and explains the result.
@@ -101,15 +103,42 @@ utils/
   llm_pick.py           Groq model selection by capability level
 tests/
   test_pipeline.py      offline tests with a fake LLM
+evals/
+  questions.json        20 questions with reference SQL and gold rows
+  run_evals.py          execution-accuracy harness (fixed or agent mode)
+.github/workflows/
+  tests.yml             CI: offline tests + eval fixture check
 ```
 
-## Tests
+## Tests and evaluation
 
-The tests stub out Groq, so they need no API key or network access:
+**Unit tests** stub out Groq, so they need no API key or network access:
 
 ```bash
 .venv/bin/python tests/test_pipeline.py
 ```
+
+**Evaluation** runs 20 questions against the sample database and compares the
+agent's result rows with a reference query. Row order and column aliases are
+ignored; values are compared with floats rounded to two decimals.
+
+```bash
+# Validate the eval fixture and reference SQL (no LLM, used by CI)
+uv run python evals/run_evals.py --fixed
+
+# Score the real agent (requires GROQ_API_KEY)
+uv run python evals/run_evals.py
+
+# Debug a single case, or run only the first five
+uv run python evals/run_evals.py --id top_country_revenue --verbose
+uv run python evals/run_evals.py --limit 5
+```
+
+The reference fixture is 20/20 in CI. A full agent run scored **20/20** on the
+bundled database at the time of writing; results can vary with the model.
+
+CI (`.github/workflows/tests.yml`) runs the offline tests and the fixed eval on
+every push and pull request, so no API key is stored in GitHub.
 
 ## Notes
 
