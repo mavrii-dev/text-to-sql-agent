@@ -1,0 +1,302 @@
+"""SQLite helpers: sample database, schema introspection, and safe execution.
+
+The agent is strictly read-only.  Safety is enforced twice:
+
+1. :func:`check_sql_safety` rejects anything that is not a single SELECT/WITH
+   statement before it reaches the database.
+2. The connection is opened with SQLite's ``mode=ro`` URI, so even a mistake in
+   the checker cannot mutate the database.
+"""
+
+from __future__ import annotations
+
+import json
+import random
+import re
+import sqlite3
+from datetime import date, timedelta
+from pathlib import Path
+from urllib.parse import quote
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_DB_PATH = PROJECT_ROOT / "data" / "sample.db"
+
+MAX_RESULT_ROWS = 100
+
+_FORBIDDEN_KEYWORDS = re.compile(
+    r"\b(insert|update|delete|drop|alter|create|replace|attach|detach|"
+    r"pragma|vacuum|truncate|grant|revoke|begin|commit|rollback|reindex|"
+    r"analyze)\b",
+    re.IGNORECASE,
+)
+_FENCE = re.compile(r"^```(?:sql)?\s*|\s*```$", re.IGNORECASE)
+
+
+def clean_sql(sql: str) -> str:
+    """Strip markdown fences and a trailing semicolon from LLM output."""
+    cleaned = _FENCE.sub("", sql.strip()).strip()
+    if cleaned.endswith(";"):
+        cleaned = cleaned[:-1].rstrip()
+    return cleaned
+
+
+def check_sql_safety(sql: str) -> tuple[bool, str]:
+    """Return ``(is_safe, reason)`` for a candidate SQL statement."""
+    cleaned = clean_sql(sql)
+
+    if not cleaned:
+        return False, "The generated SQL is empty."
+
+    if ";" in cleaned:
+        return False, "Multiple SQL statements are not allowed."
+
+    if _FORBIDDEN_KEYWORDS.search(cleaned):
+        keyword = _FORBIDDEN_KEYWORDS.search(cleaned).group(1).upper()
+        return False, f"Only read-only queries are allowed (found {keyword})."
+
+    first_word = re.match(r"\s*([A-Za-z]+)", cleaned)
+    if not first_word or first_word.group(1).upper() not in {"SELECT", "WITH"}:
+        return False, "Only SELECT or WITH queries are allowed."
+
+    return True, "Read-only SELECT query."
+
+
+def connect(
+    db_path: str | Path = DEFAULT_DB_PATH, *, read_only: bool = True
+) -> sqlite3.Connection:
+    """Open a SQLite connection, read-only by default."""
+    path = Path(db_path).expanduser().resolve()
+
+    if read_only:
+        if not path.exists():
+            raise FileNotFoundError(
+                f"Database not found: {path}. Run `python main.py --init-db` first."
+            )
+        uri = f"file:{quote(path.as_posix())}?mode=ro"
+        conn = sqlite3.connect(uri, uri=True, timeout=5)
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(path, timeout=5)
+
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    return conn
+
+
+def _quote_identifier(name: str) -> str:
+    """Quote an identifier discovered from SQLite metadata."""
+    return '"' + name.replace('"', '""') + '"'
+
+
+def get_db_schema(db_path: str | Path = DEFAULT_DB_PATH) -> str:
+    """Describe tables, columns, foreign keys, and row counts as plain text."""
+    with connect(db_path) as conn:
+        tables = [
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master "
+                "WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+            )
+        ]
+
+        if not tables:
+            return "The database contains no tables."
+
+        lines: list[str] = []
+        for table in tables:
+            quoted = _quote_identifier(table)
+            row_count = conn.execute(f"SELECT COUNT(*) FROM {quoted}").fetchone()[0]
+            lines.append(f'TABLE "{table}" ({row_count} rows)')
+
+            for column in conn.execute(f"PRAGMA table_info({quoted})"):
+                suffix = " PRIMARY KEY" if column["pk"] else ""
+                not_null = " NOT NULL" if column["notnull"] else ""
+                lines.append(
+                    f'  - "{column["name"]}" {column["type"]}{suffix}{not_null}'
+                )
+
+            for fk in conn.execute(f"PRAGMA foreign_key_list({quoted})"):
+                lines.append(
+                    f'  - FOREIGN KEY "{fk["from"]}" REFERENCES '
+                    f'"{fk["table"]}"("{fk["to"]}")'
+                )
+
+        return "\n".join(lines)
+
+
+def execute_query(
+    sql: str,
+    db_path: str | Path = DEFAULT_DB_PATH,
+    *,
+    max_rows: int = MAX_RESULT_ROWS,
+) -> dict:
+    """Execute a read-only query and return columns, rows, and any error."""
+    try:
+        with connect(db_path, read_only=True) as conn:
+            cursor = conn.execute(sql)
+            columns = [item[0] for item in cursor.description or []]
+            rows = cursor.fetchmany(max_rows + 1)
+            truncated = len(rows) > max_rows
+            return {
+                "columns": columns,
+                "rows": [dict(row) for row in rows[:max_rows]],
+                "row_count": len(rows[:max_rows]),
+                "truncated": truncated,
+                "error": "",
+            }
+    except sqlite3.Error as exc:
+        return {
+            "columns": [],
+            "rows": [],
+            "row_count": 0,
+            "truncated": False,
+            "error": str(exc),
+        }
+
+
+def format_result_for_prompt(result: dict, *, max_chars: int = 6000) -> str:
+    """Serialize a query result for inclusion in an LLM prompt."""
+    if result.get("error"):
+        return f"SQL error: {result['error']}"
+
+    payload = {
+        "columns": result.get("columns", []),
+        "rows": result.get("rows", []),
+        "row_count": result.get("row_count", 0),
+        "truncated": result.get("truncated", False),
+    }
+    text = json.dumps(payload, default=str, ensure_ascii=False)
+    if len(text) > max_chars:
+        text = text[:max_chars] + "... (truncated)"
+    return text
+
+
+# ---------------------------------------------------------------------------
+# Sample database
+# ---------------------------------------------------------------------------
+
+CUSTOMERS = [
+    (1, "Alice Johnson", "alice@example.com", "United Kingdom", "2023-01-15"),
+    (2, "Bruno Silva", "bruno@example.com", "Brazil", "2023-02-03"),
+    (3, "Chen Wei", "chen@example.com", "China", "2023-02-21"),
+    (4, "Diana Prince", "diana@example.com", "United States", "2023-03-10"),
+    (5, "Ethan Brown", "ethan@example.com", "Canada", "2023-04-02"),
+    (6, "Fatima Zahra", "fatima@example.com", "Morocco", "2023-04-19"),
+    (7, "George Papadopoulos", "george@example.com", "Greece", "2023-05-07"),
+    (8, "Hana Sato", "hana@example.com", "Japan", "2023-05-25"),
+]
+
+PRODUCTS = [
+    (1, "Mechanical Keyboard", "Electronics", 89.99),
+    (2, "Noise-Cancelling Headphones", "Electronics", 199.50),
+    (3, "Standing Desk", "Furniture", 349.00),
+    (4, "Ergonomic Chair", "Furniture", 275.25),
+    (5, "USB-C Hub", "Electronics", 45.00),
+    (6, "Desk Lamp", "Furniture", 32.50),
+    (7, "Notebook Set", "Stationery", 12.75),
+    (8, "Water Bottle", "Lifestyle", 18.99),
+]
+
+ORDER_STATUSES = ["completed", "completed", "shipped", "pending", "cancelled"]
+
+
+def init_sample_db(db_path: str | Path = DEFAULT_DB_PATH) -> Path:
+    """Create and seed the sample e-commerce database if it does not exist."""
+    path = Path(db_path).expanduser().resolve()
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    with connect(path, read_only=False) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS customers (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                email TEXT NOT NULL UNIQUE,
+                country TEXT NOT NULL,
+                signup_date TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS products (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                category TEXT NOT NULL,
+                unit_price REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS orders (
+                id INTEGER PRIMARY KEY,
+                customer_id INTEGER NOT NULL REFERENCES customers(id),
+                order_date TEXT NOT NULL,
+                status TEXT NOT NULL,
+                total_amount REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS order_items (
+                id INTEGER PRIMARY KEY,
+                order_id INTEGER NOT NULL REFERENCES orders(id),
+                product_id INTEGER NOT NULL REFERENCES products(id),
+                quantity INTEGER NOT NULL,
+                unit_price REAL NOT NULL
+            );
+            """
+        )
+
+        if conn.execute("SELECT COUNT(*) FROM customers").fetchone()[0]:
+            return path
+
+        conn.executemany(
+            "INSERT INTO customers (id, name, email, country, signup_date) "
+            "VALUES (?, ?, ?, ?, ?)",
+            CUSTOMERS,
+        )
+        conn.executemany(
+            "INSERT INTO products (id, name, category, unit_price) "
+            "VALUES (?, ?, ?, ?)",
+            PRODUCTS,
+        )
+
+        rng = random.Random(42)
+        prices = {product_id: price for product_id, _, _, price in PRODUCTS}
+        order_rows = []
+        item_rows = []
+        item_id = 1
+        order_id = 1
+
+        for customer_id in range(1, len(CUSTOMERS) + 1):
+            for _ in range(rng.randint(1, 3)):
+                order_date = date(2024, 1, 1) + timedelta(days=rng.randint(0, 364))
+                items = rng.sample(PRODUCTS, rng.randint(1, 3))
+                total = 0.0
+                order_items = []
+
+                for product_id, _, _, _ in items:
+                    quantity = rng.randint(1, 3)
+                    unit_price = prices[product_id]
+                    total += quantity * unit_price
+                    order_items.append((item_id, order_id, product_id, quantity, unit_price))
+                    item_id += 1
+
+                order_rows.append(
+                    (
+                        order_id,
+                        customer_id,
+                        order_date.isoformat(),
+                        rng.choice(ORDER_STATUSES),
+                        round(total, 2),
+                    )
+                )
+                item_rows.extend(order_items)
+                order_id += 1
+
+        conn.executemany(
+            "INSERT INTO orders (id, customer_id, order_date, status, total_amount) "
+            "VALUES (?, ?, ?, ?, ?)",
+            order_rows,
+        )
+        conn.executemany(
+            "INSERT INTO order_items (id, order_id, product_id, quantity, unit_price) "
+            "VALUES (?, ?, ?, ?, ?)",
+            item_rows,
+        )
+
+    return path

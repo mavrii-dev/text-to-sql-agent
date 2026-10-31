@@ -1,0 +1,134 @@
+"""Offline tests for the text-to-SQL pipeline.
+
+The LLM is replaced with a deterministic stub, so these run without a Groq key
+or network access:
+
+    .venv/bin/python tests/test_pipeline.py
+"""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PROJECT_ROOT))
+
+from agents.graph import build_graph  # noqa: E402
+from utils.database import (  # noqa: E402
+    check_sql_safety,
+    connect,
+    init_sample_db,
+)
+
+
+class FakeLLM:
+    """Return scripted SQL responses and canned text for the other steps."""
+
+    def __init__(self, sql_responses: list[str]) -> None:
+        self.sql_responses = sql_responses
+        self.sql_calls = 0
+        self.prompts: list[str] = []
+
+    def invoke(self, prompt: str) -> SimpleNamespace:
+        self.prompts.append(prompt)
+        if prompt.startswith("You rewrite"):
+            return SimpleNamespace(content="How many customers are there?")
+        if "You are a senior SQLite analyst" in prompt:
+            index = min(self.sql_calls, len(self.sql_responses) - 1)
+            self.sql_calls += 1
+            return SimpleNamespace(content=self.sql_responses[index])
+        if "You are a data analyst" in prompt:
+            return SimpleNamespace(content="There are 8 customers.")
+        raise AssertionError(f"Unexpected prompt: {prompt[:100]!r}")
+
+
+class PipelineTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.db_path = Path(self._tmpdir.name) / "test.db"
+        init_sample_db(self.db_path)
+
+    def tearDown(self) -> None:
+        self._tmpdir.cleanup()
+
+    def run_graph(self, sql_responses: list[str]) -> tuple[dict, FakeLLM]:
+        fake = FakeLLM(sql_responses)
+        with patch("agents.sql_analyst.pick_llm", side_effect=lambda level: fake):
+            app = build_graph()
+            result = app.invoke(
+                {
+                    "user_question": "How many customers are there?",
+                    "db_path": str(self.db_path),
+                }
+            )
+        return result, fake
+
+    def test_happy_path(self) -> None:
+        result, fake = self.run_graph(
+            ["SELECT COUNT(*) AS customer_count FROM customers;"]
+        )
+
+        self.assertEqual(result["is_safe"], "Yes")
+        self.assertEqual(result["sql_attempts"], 1)
+        self.assertEqual(result["sql_error"], "")
+        self.assertEqual(result["final_answer"], "There are 8 customers.")
+        self.assertEqual(fake.sql_calls, 1)
+        self.assertIn("customer_count", result["sql_query_execution_result"])
+
+    def test_unsafe_sql_is_refused_and_database_untouched(self) -> None:
+        result, _ = self.run_graph(["DROP TABLE customers;"])
+
+        self.assertEqual(result["is_safe"], "No")
+        self.assertIn("read-only", result["final_answer"])
+        self.assertEqual(result["sql_attempts"], 1)
+
+        with connect(self.db_path) as conn:
+            count = conn.execute("SELECT COUNT(*) FROM customers").fetchone()[0]
+        self.assertEqual(count, 8)
+
+    def test_failed_sql_retries_with_error_feedback(self) -> None:
+        result, fake = self.run_graph(
+            [
+                "SELECT * FROM missing_table;",
+                "SELECT COUNT(*) AS customer_count FROM customers;",
+            ]
+        )
+
+        self.assertEqual(result["sql_attempts"], 2)
+        self.assertEqual(result["sql_error"], "")
+        self.assertEqual(result["is_safe"], "Yes")
+        self.assertEqual(result["final_answer"], "There are 8 customers.")
+        self.assertEqual(fake.sql_calls, 2)
+        self.assertIn("no such table: missing_table", fake.prompts[-2])
+
+
+class SafetyTest(unittest.TestCase):
+    def test_allows_select_and_with(self) -> None:
+        self.assertTrue(check_sql_safety("SELECT * FROM customers")[0])
+        self.assertTrue(
+            check_sql_safety("WITH t AS (SELECT 1) SELECT * FROM t")[0]
+        )
+        self.assertTrue(check_sql_safety("```sql\nSELECT 1;\n```")[0])
+
+    def test_rejects_writes_and_multiple_statements(self) -> None:
+        for sql in (
+            "DELETE FROM customers",
+            "UPDATE customers SET name = 'x'",
+            "DROP TABLE customers",
+            "CREATE TABLE x (id INTEGER)",
+            "SELECT 1; DROP TABLE customers",
+            "PRAGMA table_info(customers)",
+        ):
+            with self.subTest(sql=sql):
+                is_safe, reason = check_sql_safety(sql)
+                self.assertFalse(is_safe)
+                self.assertTrue(reason)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
