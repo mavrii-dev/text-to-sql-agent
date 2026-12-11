@@ -18,6 +18,10 @@ data/*.db-journal
 data/*.sqlite
 data/*.sqlite3
 
+# Eval reports
+report.json
+*.report.json
+
 # Tooling
 .pytest_cache/
 .ruff_cache/
