@@ -13,6 +13,8 @@ Two modes:
     (agent)   Run the real LangGraph pipeline and score the generated SQL.
               Requires GROQ_API_KEY.
 
+Both modes print a breakdown per category and per difficulty.
+
 Examples:
     python evals/run_evals.py --fixed
     python evals/run_evals.py --limit 5
@@ -51,6 +53,11 @@ def load_cases(path: Path = QUESTIONS_PATH) -> list[dict]:
         missing = required - case.keys()
         if missing:
             raise ValueError(f"Eval case {case.get('id', '?')} is missing {missing}")
+        for label in ("category", "difficulty"):
+            if not case.get(label):
+                raise ValueError(
+                    f"Eval case {case['id']} is missing a {label}"
+                )
     return cases
 
 
@@ -97,11 +104,13 @@ def print_failure(
 def run_fixed(cases: list[dict], db_path: Path, *, verbose: bool) -> int:
     print(f"Mode: fixed reference SQL (no LLM)\nDatabase: {db_path}\n")
     passed = 0
+    records: list[dict] = []
 
     for case in cases:
         is_safe, reason = check_sql_safety(case["reference_sql"])
         if not is_safe:
             print_failure(case, expected=case["expected"], actual=[], error=reason)
+            records.append(_record(case, passed=False))
             continue
 
         result = execute_query(case["reference_sql"], db_path)
@@ -113,6 +122,7 @@ def run_fixed(cases: list[dict], db_path: Path, *, verbose: bool) -> int:
                 error=result["error"],
                 sql=case["reference_sql"],
             )
+            records.append(_record(case, passed=False))
             continue
 
         actual = rows_from_result(result)
@@ -130,15 +140,19 @@ def run_fixed(cases: list[dict], db_path: Path, *, verbose: bool) -> int:
                 sql=case["reference_sql"],
             )
 
-    return _summary(passed, len(cases))
+        records.append(_record(case, passed=_signature(actual) == _signature(expected)))
+
+    return _summary(passed, len(cases), records)
 
 
 def run_agent(cases: list[dict], db_path: Path, *, verbose: bool, delay: float) -> int:
     print(f"Mode: full agent\nDatabase: {db_path}\n")
     app = build_graph()
     passed = 0
+    records: list[dict] = []
 
     for index, case in enumerate(cases):
+        case_passed = False
         try:
             state = app.invoke(
                 {"user_question": case["question"], "db_path": str(db_path)}
@@ -158,6 +172,7 @@ def run_agent(cases: list[dict], db_path: Path, *, verbose: bool, delay: float) 
                 error = sql_error
 
             if not error and _signature(actual) == _signature(expected):
+                case_passed = True
                 passed += 1
                 print(f"PASS  {case['id']}")
                 if verbose:
@@ -173,17 +188,49 @@ def run_agent(cases: list[dict], db_path: Path, *, verbose: bool, delay: float) 
         except Exception as exc:  # keep the run going when one case fails
             print_failure(case, expected=case["expected"], actual=[], error=str(exc))
 
+        records.append(_record(case, passed=case_passed))
+
         if delay and index < len(cases) - 1:
             time.sleep(delay)
 
-    return _summary(passed, len(cases))
+    return _summary(passed, len(cases), records)
 
 
-def _summary(passed: int, total: int) -> int:
+def _record(case: dict, *, passed: bool) -> dict:
+    """Build the per-case record used by the summary and the JSON report."""
+    return {
+        "id": case.get("id", "?"),
+        "category": case.get("category", "uncategorized"),
+        "difficulty": case.get("difficulty", "unknown"),
+        "passed": passed,
+    }
+
+
+def _print_breakdown(records: list[dict], key: str) -> None:
+    """Print the pass rate per category or per difficulty."""
+    totals: dict[str, list[int]] = {}
+    for record in records:
+        bucket = totals.setdefault(record.get(key) or "unknown", [0, 0])
+        bucket[1] += 1
+        if record["passed"]:
+            bucket[0] += 1
+
+    if not totals:
+        return
+
+    print(f"\nBy {key}:")
+    for name in sorted(totals):
+        ok, count = totals[name]
+        print(f"  {name:<12} {ok}/{count} ({ok / count:.0%})")
+
+
+def _summary(passed: int, total: int, records: list[dict]) -> int:
     if total == 0:
         print("No eval cases selected.")
         return 2
     print(f"\n{passed}/{total} passed ({passed / total:.0%})")
+    _print_breakdown(records, "category")
+    _print_breakdown(records, "difficulty")
     return 0 if passed == total else 1
 
 
