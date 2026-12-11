@@ -316,20 +316,52 @@ def execute_query(
 
 
 def format_result_for_prompt(result: dict, *, max_chars: int = 6000) -> str:
-    """Serialize a query result for inclusion in an LLM prompt."""
+    """Serialize a query result for inclusion in an LLM prompt.
+
+    A result that does not fit is cut at a row boundary, so the text stays
+    valid JSON: trailing rows are dropped and the number of dropped rows is
+    reported in a note.
+    """
     if result.get("error"):
         return f"SQL error: {result['error']}"
 
-    payload = {
-        "columns": result.get("columns", []),
-        "rows": result.get("rows", []),
-        "row_count": result.get("row_count", 0),
-        "truncated": result.get("truncated", False),
+    columns = result.get("columns", [])
+    rows = result.get("rows", [])
+    row_count = result.get("row_count", len(rows))
+
+    payload: dict = {
+        "columns": columns,
+        "rows": rows,
+        "row_count": row_count,
+        "truncated": bool(result.get("truncated", False)),
     }
     text = json.dumps(payload, default=str, ensure_ascii=False)
-    if len(text) > max_chars:
-        text = text[:max_chars] + "... (truncated)"
-    return text
+    if len(text) <= max_chars:
+        return text
+
+    kept = len(rows)
+    while kept > 0:
+        kept -= 1
+        dropped = len(rows) - kept
+        candidate = {
+            **payload,
+            "rows": rows[:kept],
+            "truncated": True,
+            "note": f"... ({dropped} more rows truncated)",
+        }
+        text = json.dumps(candidate, default=str, ensure_ascii=False)
+        if len(text) <= max_chars:
+            return text
+
+    # Even without rows the payload is too large: keep the header only.
+    candidate = {
+        "columns": columns,
+        "rows": [],
+        "row_count": row_count,
+        "truncated": True,
+        "note": f"... ({len(rows)} more rows truncated)",
+    }
+    return json.dumps(candidate, default=str, ensure_ascii=False)
 
 
 # ---------------------------------------------------------------------------

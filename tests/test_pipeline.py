@@ -8,6 +8,7 @@ or network access:
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import tempfile
@@ -33,6 +34,7 @@ from utils.database import (  # noqa: E402
     check_sql_safety,
     connect,
     execute_query,
+    format_result_for_prompt,
     get_db_schema,
     init_sample_db,
 )
@@ -213,6 +215,50 @@ class SampleDbTest(unittest.TestCase):
         with closing(connect(self.db_path)) as conn:
             customers = conn.execute("SELECT COUNT(*) FROM customers").fetchone()[0]
         self.assertEqual(customers, 9)
+
+
+class FormatResultTest(unittest.TestCase):
+    """The result handed to the model has to stay valid JSON."""
+
+    def test_short_result_is_unchanged(self) -> None:
+        result = {
+            "columns": ["n"],
+            "rows": [{"n": 1}],
+            "row_count": 1,
+            "truncated": False,
+            "error": "",
+        }
+
+        text = format_result_for_prompt(result)
+
+        self.assertEqual(json.loads(text)["rows"], [{"n": 1}])
+        self.assertFalse(json.loads(text)["truncated"])
+
+    def test_long_result_is_cut_at_a_row_boundary(self) -> None:
+        rows = [{"n": index, "label": "x" * 50} for index in range(100)]
+        result = {
+            "columns": ["n", "label"],
+            "rows": rows,
+            "row_count": 100,
+            "truncated": False,
+            "error": "",
+        }
+
+        text = format_result_for_prompt(result, max_chars=500)
+        payload = json.loads(text)
+
+        self.assertLessEqual(len(text), 500)
+        self.assertTrue(payload["truncated"])
+        self.assertLess(len(payload["rows"]), 100)
+        self.assertEqual(payload["row_count"], 100)
+        self.assertIn("more rows truncated", payload["note"])
+        self.assertEqual(payload["rows"][0], rows[0])
+
+    def test_error_results_are_reported_as_text(self) -> None:
+        self.assertEqual(
+            format_result_for_prompt({"error": "boom"}),
+            "SQL error: boom",
+        )
 
 
 class LlmPickTest(unittest.TestCase):
