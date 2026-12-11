@@ -1,10 +1,12 @@
 """SQLite helpers: sample database, schema introspection, and safe execution.
 
-The agent is strictly read-only.  Safety is enforced twice:
+The agent is strictly read-only.  Safety is enforced three times:
 
 1. :func:`check_sql_safety` rejects anything that is not a single SELECT/WITH
    statement before it reaches the database.
-2. The connection is opened with SQLite's ``mode=ro`` URI, so even a mistake in
+2. The check runs again in the ``execute_sql`` node, so a rewired graph
+   cannot skip it.
+3. The connection is opened with SQLite's ``mode=ro`` URI, so even a mistake in
    the checker cannot mutate the database.
 """
 
