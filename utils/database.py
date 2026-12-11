@@ -14,6 +14,7 @@ import json
 import random
 import re
 import sqlite3
+import time
 from contextlib import closing
 from datetime import date, timedelta
 from pathlib import Path
@@ -23,6 +24,10 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = PROJECT_ROOT / "data" / "sample.db"
 
 MAX_RESULT_ROWS = 100
+
+# Wall-clock budget for a single statement and how often SQLite checks it.
+DEFAULT_QUERY_TIMEOUT_S = 5.0
+_PROGRESS_INTERVAL = 1000
 
 _FORBIDDEN_KEYWORDS = re.compile(
     r"\b(insert|update|delete|drop|alter|create|replace|attach|detach|"
@@ -123,7 +128,12 @@ def check_sql_safety(sql: str) -> tuple[bool, str]:
 def connect(
     db_path: str | Path = DEFAULT_DB_PATH, *, read_only: bool = True
 ) -> sqlite3.Connection:
-    """Open a SQLite connection, read-only by default."""
+    """Open a SQLite connection, read-only by default.
+
+    The ``timeout`` below is SQLite's busy timeout: it only covers lock
+    contention, not the cost of a statement.  Statement cost is bounded
+    separately, by the progress handler installed in :func:`execute_query`.
+    """
     path = Path(db_path).expanduser().resolve()
 
     if read_only:
@@ -149,7 +159,7 @@ def _quote_identifier(name: str) -> str:
 
 def get_db_schema(db_path: str | Path = DEFAULT_DB_PATH) -> str:
     """Describe tables, columns, foreign keys, and row counts as plain text."""
-    with connect(db_path) as conn:
+    with closing(connect(db_path)) as conn:
         tables = [
             row[0]
             for row in conn.execute(
@@ -183,18 +193,58 @@ def get_db_schema(db_path: str | Path = DEFAULT_DB_PATH) -> str:
         return "\n".join(lines)
 
 
+class QueryTimeout(Exception):
+    """Raised by the progress handler when a statement runs out of time."""
+
+
+def _timeout_message(timeout_s: float) -> str:
+    """Return the user-facing message for a timed-out statement."""
+    return f"query timed out after {timeout_s:g}s"
+
+
+def _error_result(message: str) -> dict:
+    """Return the standard result shape for a failed query."""
+    return {
+        "columns": [],
+        "rows": [],
+        "row_count": 0,
+        "truncated": False,
+        "error": message,
+    }
+
+
 def execute_query(
     sql: str,
     db_path: str | Path = DEFAULT_DB_PATH,
     *,
     max_rows: int = MAX_RESULT_ROWS,
+    timeout_s: float = DEFAULT_QUERY_TIMEOUT_S,
 ) -> dict:
-    """Execute a read-only query and return columns, rows, and any error."""
+    """Execute a read-only query and return columns, rows, and any error.
+
+    The statement is bounded by a wall-clock budget: SQLite calls the
+    progress handler every few opcodes and the handler aborts the
+    statement once the deadline has passed.
+    """
+    deadline = time.monotonic() + timeout_s
+    timed_out = False
+
+    def progress_handler() -> int:
+        nonlocal timed_out
+        if time.monotonic() > deadline:
+            timed_out = True
+            raise QueryTimeout(_timeout_message(timeout_s))
+        return 0
+
     try:
-        with connect(db_path, read_only=True) as conn:
-            cursor = conn.execute(sql)
-            columns = [item[0] for item in cursor.description or []]
-            rows = cursor.fetchmany(max_rows + 1)
+        with closing(connect(db_path, read_only=True)) as conn:
+            conn.set_progress_handler(progress_handler, _PROGRESS_INTERVAL)
+            try:
+                cursor = conn.execute(sql)
+                columns = [item[0] for item in cursor.description or []]
+                rows = cursor.fetchmany(max_rows + 1)
+            finally:
+                conn.set_progress_handler(None, 0)
             truncated = len(rows) > max_rows
             return {
                 "columns": columns,
@@ -203,14 +253,12 @@ def execute_query(
                 "truncated": truncated,
                 "error": "",
             }
+    except QueryTimeout as exc:
+        return _error_result(str(exc))
     except sqlite3.Error as exc:
-        return {
-            "columns": [],
-            "rows": [],
-            "row_count": 0,
-            "truncated": False,
-            "error": str(exc),
-        }
+        if timed_out:
+            return _error_result(_timeout_message(timeout_s))
+        return _error_result(str(exc))
 
 
 def format_result_for_prompt(result: dict, *, max_chars: int = 6000) -> str:
@@ -276,7 +324,7 @@ def init_sample_db(
     path = Path(db_path).expanduser().resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
 
-    with connect(path, read_only=False) as conn:
+    with closing(connect(path, read_only=False)) as conn:
         if force:
             for table in SAMPLE_TABLES:
                 conn.execute(f"DROP TABLE IF EXISTS {_quote_identifier(table)}")
@@ -317,6 +365,7 @@ def init_sample_db(
         )
 
         if conn.execute("SELECT COUNT(*) FROM customers").fetchone()[0]:
+            conn.commit()
             return path
 
         conn.executemany(
@@ -373,5 +422,6 @@ def init_sample_db(
             "VALUES (?, ?, ?, ?, ?)",
             item_rows,
         )
+        conn.commit()
 
     return path

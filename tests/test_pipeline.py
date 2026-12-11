@@ -23,6 +23,7 @@ from tests.fake_llm import FakeLLM  # noqa: E402
 from utils.database import (  # noqa: E402
     check_sql_safety,
     connect,
+    execute_query,
     init_sample_db,
 )
 
@@ -176,6 +177,37 @@ class SampleDbTest(unittest.TestCase):
         with closing(connect(self.db_path)) as conn:
             customers = conn.execute("SELECT COUNT(*) FROM customers").fetchone()[0]
         self.assertEqual(customers, 9)
+
+
+class QueryTimeoutTest(unittest.TestCase):
+    """A slow statement must not be able to hang the agent."""
+
+    SLOW_SQL = (
+        "WITH RECURSIVE counter(x) AS (SELECT 1 UNION ALL "
+        "SELECT x + 1 FROM counter WHERE x < 20000000) "
+        "SELECT COUNT(*) FROM counter"
+    )
+
+    def setUp(self) -> None:
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.db_path = Path(self._tmpdir.name) / "test.db"
+        init_sample_db(self.db_path)
+
+    def tearDown(self) -> None:
+        self._tmpdir.cleanup()
+
+    def test_slow_query_is_aborted(self) -> None:
+        result = execute_query(self.SLOW_SQL, self.db_path, timeout_s=0.25)
+
+        self.assertIn("timed out", result["error"])
+        self.assertEqual(result["rows"], [])
+        self.assertEqual(result["row_count"], 0)
+
+    def test_fast_query_is_unaffected(self) -> None:
+        result = execute_query("SELECT COUNT(*) FROM customers", self.db_path)
+
+        self.assertEqual(result["error"], "")
+        self.assertEqual(result["rows"], [{"COUNT(*)": 8}])
 
 
 class SafetyTest(unittest.TestCase):
