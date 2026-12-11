@@ -16,7 +16,7 @@ from utils.database import (
     format_result_for_prompt,
     get_db_schema,
 )
-from utils.llm_pick import pick_llm
+from utils.llm_pick import pick_llm, sql_model_level
 
 MAX_SQL_ATTEMPTS = 3
 
@@ -116,7 +116,7 @@ def generate_sql(state: AgentSchema) -> dict:
             f"Write a safe, read-only SELECT/WITH query.\n"
         )
 
-    llm = pick_llm("medium")
+    llm = pick_llm(sql_model_level())
     response = llm.invoke(
         SQL_PROMPT.format(
             schema=state.db_schema,

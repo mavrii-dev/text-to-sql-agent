@@ -8,6 +8,7 @@ or network access:
 
 from __future__ import annotations
 
+import os
 import sys
 import tempfile
 import unittest
@@ -22,6 +23,12 @@ from agents.graph import build_graph  # noqa: E402
 from agents.sql_analyst import execute_sql  # noqa: E402
 from models.schema import AgentSchema  # noqa: E402
 from tests.fake_llm import FakeLLM  # noqa: E402
+from utils.llm_pick import (  # noqa: E402
+    DEFAULT_MODELS,
+    pick_llm,
+    resolve_model,
+    sql_model_level,
+)
 from utils.database import (  # noqa: E402
     check_sql_safety,
     connect,
@@ -206,6 +213,34 @@ class SampleDbTest(unittest.TestCase):
         with closing(connect(self.db_path)) as conn:
             customers = conn.execute("SELECT COUNT(*) FROM customers").fetchone()[0]
         self.assertEqual(customers, 9)
+
+
+class LlmPickTest(unittest.TestCase):
+    """Model selection has to be configurable without editing the code."""
+
+    def test_default_model_is_used_without_an_override(self) -> None:
+        self.assertEqual(resolve_model("low"), DEFAULT_MODELS["low"])
+        self.assertEqual(resolve_model("medium"), DEFAULT_MODELS["medium"])
+
+    def test_env_overrides_the_model(self) -> None:
+        with patch.dict(os.environ, {"GROQ_MODEL_MEDIUM": "custom/model"}):
+            self.assertEqual(resolve_model("medium"), "custom/model")
+
+    def test_sql_level_defaults_to_medium_and_accepts_an_override(self) -> None:
+        self.assertEqual(sql_model_level(), "medium")
+
+        with patch.dict(os.environ, {"GROQ_SQL_MODEL_LEVEL": "high"}):
+            self.assertEqual(sql_model_level(), "high")
+
+    def test_unknown_level_is_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            resolve_model("enormous")
+
+    def test_missing_api_key_is_reported(self) -> None:
+        with patch.dict(os.environ):
+            os.environ.pop("GROQ_API_KEY", None)
+            with self.assertRaises(RuntimeError):
+                pick_llm("low")
 
 
 class SchemaTest(unittest.TestCase):
