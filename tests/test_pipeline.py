@@ -13,39 +13,18 @@ import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from agents.graph import build_graph  # noqa: E402
+from tests.fake_llm import FakeLLM  # noqa: E402
 from utils.database import (  # noqa: E402
     check_sql_safety,
     connect,
     init_sample_db,
 )
-
-
-class FakeLLM:
-    """Return scripted SQL responses and canned text for the other steps."""
-
-    def __init__(self, sql_responses: list[str]) -> None:
-        self.sql_responses = sql_responses
-        self.sql_calls = 0
-        self.prompts: list[str] = []
-
-    def invoke(self, prompt: str) -> SimpleNamespace:
-        self.prompts.append(prompt)
-        if prompt.startswith("You rewrite"):
-            return SimpleNamespace(content="How many customers are there?")
-        if "You are a senior SQLite analyst" in prompt:
-            index = min(self.sql_calls, len(self.sql_responses) - 1)
-            self.sql_calls += 1
-            return SimpleNamespace(content=self.sql_responses[index])
-        if "You are a data analyst" in prompt:
-            return SimpleNamespace(content="There are 8 customers.")
-        raise AssertionError(f"Unexpected prompt: {prompt[:100]!r}")
 
 
 class PipelineTest(unittest.TestCase):

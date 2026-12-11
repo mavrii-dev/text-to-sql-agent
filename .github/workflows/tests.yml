@@ -31,8 +31,11 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen
 
-      - name: Offline pipeline tests
-        run: uv run --frozen python tests/test_pipeline.py
+      - name: Offline unit tests
+        run: uv run --frozen python -m unittest discover -s tests -t . -v
+
+      - name: Stubbed agent eval (no LLM)
+        run: uv run --frozen python tests/test_agent_eval.py
 
       - name: Eval fixture check (no LLM)
         run: uv run --frozen python evals/run_evals.py --fixed
