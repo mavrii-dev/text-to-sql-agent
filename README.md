@@ -1,6 +1,6 @@
 # Data Agent
 
-[![tests](https://github.com/aliii-codes/text-to-sql-agent/actions/workflows/tests.yml/badge.svg)](https://github.com/aliii-codes/text-to-sql-agent/actions/workflows/tests.yml)
+[![tests](https://github.com/mavrii-dev/text-to-sql-agent/actions/workflows/tests.yml/badge.svg)](https://github.com/mavrii-dev/text-to-sql-agent/actions/workflows/tests.yml)
 
 A small text-to-SQL analytics agent built with **LangGraph**, **LangChain**, and
 **Groq**. Ask a plain-English question; the agent inspects a SQLite database,
