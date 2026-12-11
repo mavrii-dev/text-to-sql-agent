@@ -383,6 +383,34 @@ class ExecuteSqlGuardTest(unittest.TestCase):
         self.assertEqual(update["sql_error"], "")
 
 
+class ReadOnlyConnectionTest(unittest.TestCase):
+    """The read-only connection is the last line of defence."""
+
+    def setUp(self) -> None:
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.db_path = Path(self._tmpdir.name) / "test.db"
+        init_sample_db(self.db_path)
+
+    def tearDown(self) -> None:
+        self._tmpdir.cleanup()
+
+    def test_the_database_itself_rejects_writes(self) -> None:
+        """Even a statement that skips check_sql_safety cannot write."""
+        for sql in (
+            "DELETE FROM customers",
+            "UPDATE customers SET name = 'x'",
+            "DROP TABLE customers",
+            "INSERT INTO customers VALUES (99, 'Z', 'z@e.com', 'X', '2024-01-01')",
+        ):
+            with self.subTest(sql=sql):
+                result = execute_query(sql, self.db_path)
+                self.assertIn("readonly", result["error"].lower())
+
+        with closing(connect(self.db_path)) as conn:
+            count = conn.execute("SELECT COUNT(*) FROM customers").fetchone()[0]
+        self.assertEqual(count, 8)
+
+
 class QueryTimeoutTest(unittest.TestCase):
     """A slow statement must not be able to hang the agent."""
 
