@@ -19,6 +19,8 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from agents.graph import build_graph  # noqa: E402
+from agents.sql_analyst import execute_sql  # noqa: E402
+from models.schema import AgentSchema  # noqa: E402
 from tests.fake_llm import FakeLLM  # noqa: E402
 from utils.database import (  # noqa: E402
     check_sql_safety,
@@ -111,6 +113,32 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(fake.sql_calls, 2)
         self.assertIn("was rejected", fake.prompts[-2])
 
+    def test_execute_sql_revalidates_before_running(self) -> None:
+        """A statement that fails the second check is never executed."""
+        checks = {"count": 0}
+
+        def flaky_check(sql: str) -> tuple[bool, str]:
+            checks["count"] += 1
+            if checks["count"] == 1:
+                return True, "Read-only SELECT query."
+            return False, "forced failure"
+
+        fake = FakeLLM(["SELECT COUNT(*) AS customer_count FROM customers;"])
+        with patch("agents.sql_analyst.pick_llm", side_effect=lambda level: fake):
+            with patch("agents.sql_analyst.check_sql_safety", side_effect=flaky_check):
+                with patch("agents.sql_analyst.execute_query") as mock_execute:
+                    app = build_graph()
+                    result = app.invoke(
+                        {
+                            "user_question": "How many customers are there?",
+                            "db_path": str(self.db_path),
+                        }
+                    )
+
+        mock_execute.assert_not_called()
+        self.assertEqual(result["is_safe"], "No")
+        self.assertIn("read-only", result["final_answer"])
+
     def test_failed_sql_retries_with_error_feedback(self) -> None:
         result, fake = self.run_graph(
             [
@@ -177,6 +205,47 @@ class SampleDbTest(unittest.TestCase):
         with closing(connect(self.db_path)) as conn:
             customers = conn.execute("SELECT COUNT(*) FROM customers").fetchone()[0]
         self.assertEqual(customers, 9)
+
+
+class ExecuteSqlGuardTest(unittest.TestCase):
+    """execute_sql must re-check the statement before running it."""
+
+    def state(self) -> AgentSchema:
+        return AgentSchema(
+            user_question="How many customers are there?",
+            generated_sql_query="SELECT COUNT(*) FROM customers",
+        )
+
+    def test_unsafe_query_is_never_executed(self) -> None:
+        with patch(
+            "agents.sql_analyst.check_sql_safety", return_value=(False, "nope")
+        ):
+            with patch("agents.sql_analyst.execute_query") as mock_execute:
+                update = execute_sql(self.state())
+
+        mock_execute.assert_not_called()
+        self.assertEqual(update["sql_error"], "safety check failed: nope")
+        self.assertIn("safety check failed", update["sql_query_execution_result"])
+
+    def test_safe_query_is_executed(self) -> None:
+        payload = {
+            "columns": ["customer_count"],
+            "rows": [{"customer_count": 8}],
+            "row_count": 1,
+            "truncated": False,
+            "error": "",
+        }
+
+        with patch(
+            "agents.sql_analyst.check_sql_safety", return_value=(True, "ok")
+        ):
+            with patch(
+                "agents.sql_analyst.execute_query", return_value=payload
+            ) as mock_execute:
+                update = execute_sql(self.state())
+
+        mock_execute.assert_called_once()
+        self.assertEqual(update["sql_error"], "")
 
 
 class QueryTimeoutTest(unittest.TestCase):

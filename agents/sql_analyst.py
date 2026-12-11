@@ -146,7 +146,30 @@ def validate_sql(state: AgentSchema) -> dict:
 
 
 def execute_sql(state: AgentSchema) -> dict:
-    """Run the validated query and store its JSON-encoded result."""
+    """Run the validated query and store its JSON-encoded result.
+
+    The safety check runs a second time here.  Validation lives in its own
+    node, but a future rewiring of the graph must not be able to skip it,
+    so nothing is executed until the statement passes the check again.
+    """
+    is_safe, reason = check_sql_safety(state.generated_sql_query)
+    if not is_safe:
+        error = f"safety check failed: {reason}"
+        return {
+            "sql_query_execution_result": json.dumps(
+                {
+                    "columns": [],
+                    "rows": [],
+                    "row_count": 0,
+                    "truncated": False,
+                    "error": error,
+                },
+                default=str,
+            ),
+            "sql_error": error,
+            "is_safe": "No",
+        }
+
     result = execute_query(state.generated_sql_query, state.db_path)
     return {
         "sql_query_execution_result": json.dumps(result, default=str),
