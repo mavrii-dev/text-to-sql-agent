@@ -96,9 +96,7 @@ def curate_question(state: AgentSchema) -> dict:
 def build_context(state: AgentSchema) -> dict:
     """Introspect the database and build the SQL-generation context."""
     schema = get_db_schema(state.db_path)
-    context = f"Schema:\n{schema}\n\nQuestion: {state.curated_question}"
-
-    return {"db_schema": schema, "prompt_context": context}
+    return {"db_schema": schema}
 
 
 def generate_sql(state: AgentSchema) -> dict:

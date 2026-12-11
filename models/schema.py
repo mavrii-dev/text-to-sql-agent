@@ -32,10 +32,6 @@ class AgentSchema(BaseModel):
         default="",
         description="Human-readable description of the database schema",
     )
-    prompt_context: str = Field(
-        default="",
-        description="Prompt context (schema + question) used for SQL generation",
-    )
 
     generated_sql_query: str = Field(
         default="",
