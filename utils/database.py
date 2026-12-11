@@ -29,15 +29,47 @@ _FORBIDDEN_KEYWORDS = re.compile(
     r"analyze)\b",
     re.IGNORECASE,
 )
-_FENCE = re.compile(r"^```(?:sql)?\s*|\s*```$", re.IGNORECASE)
+_FENCE_BLOCK = re.compile(r"```[^\n`]*\n(.*?)```", re.DOTALL)
+_FENCE_INLINE = re.compile(r"```(.*?)```", re.DOTALL)
+_SQL_KEYWORD_START = re.compile(r"\b(?:SELECT|WITH)\b", re.IGNORECASE)
+_SQL_LINE_START = re.compile(r"^[ \t]*(?:SELECT|WITH)\b", re.IGNORECASE | re.MULTILINE)
+
+
+def _fenced_content(text: str) -> str | None:
+    """Return the body of the first fenced code block, if there is one."""
+    match = _FENCE_BLOCK.search(text) or _FENCE_INLINE.search(text)
+    return match.group(1) if match else None
+
+
+def _strip_prose(text: str) -> str:
+    """Drop everything that precedes the first SQL statement in the text."""
+    match = _SQL_LINE_START.search(text) or _SQL_KEYWORD_START.search(text)
+    return text[match.start() :].strip() if match else ""
 
 
 def clean_sql(sql: str) -> str:
-    """Strip markdown fences and a trailing semicolon from LLM output."""
-    cleaned = _FENCE.sub("", sql.strip()).strip()
-    if cleaned.endswith(";"):
-        cleaned = cleaned[:-1].rstrip()
-    return cleaned
+    """Extract a single SQL statement from raw LLM output.
+
+    LLMs frequently wrap the query in a markdown fence or in prose ("Sure,
+    here is the query: ...").  Only the statement itself is kept, so the
+    safety checker and the database never see the surrounding chatter.
+    """
+    text = (sql or "").strip()
+    if not text:
+        return ""
+
+    fenced = _fenced_content(text)
+    candidates = [fenced] if fenced is not None else []
+    candidates.append(text)
+
+    for raw in candidates:
+        candidate = _strip_prose(raw).strip()
+        if candidate.endswith(";"):
+            candidate = candidate[:-1].rstrip()
+        candidate = candidate.strip()
+        if candidate:
+            return candidate
+    return ""
 
 
 def check_sql_safety(sql: str) -> tuple[bool, str]:
