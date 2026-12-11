@@ -111,6 +111,12 @@ def generate_sql(state: AgentSchema) -> dict:
             f"Database error: {state.sql_error}\n"
             f"Write a corrected query.\n"
         )
+    elif state.safety_rejected and state.safety_reason:
+        feedback = (
+            f"\nThe previous attempt was rejected: {state.safety_reason}\n"
+            f"Previous SQL: {state.generated_sql_query}\n"
+            f"Write a safe, read-only SELECT/WITH query.\n"
+        )
 
     llm = pick_llm("medium")
     response = llm.invoke(
@@ -126,6 +132,7 @@ def generate_sql(state: AgentSchema) -> dict:
         "sql_attempts": state.sql_attempts + 1,
         "sql_error": "",
         "safety_reason": "",
+        "safety_rejected": False,
         "is_safe": "No",
     }
 
@@ -136,6 +143,7 @@ def validate_sql(state: AgentSchema) -> dict:
     return {
         "is_safe": "Yes" if is_safe else "No",
         "safety_reason": reason,
+        "safety_rejected": not is_safe,
     }
 
 

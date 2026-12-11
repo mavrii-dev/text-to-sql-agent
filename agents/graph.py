@@ -16,8 +16,16 @@ from models.schema import AgentSchema
 
 
 def route_after_validation(state: AgentSchema) -> str:
-    """Execute safe SQL; refuse unsafe SQL."""
-    return "execute_sql" if state.is_safe == "Yes" else "handle_unsafe"
+    """Execute safe SQL; retry unsafe SQL; refuse once the budget is spent.
+
+    A rejected query is retried with the safety reason fed back to the
+    model, using the same attempt budget as the execution-error retry.
+    """
+    if state.is_safe == "Yes":
+        return "execute_sql"
+    if state.sql_attempts < MAX_SQL_ATTEMPTS:
+        return "generate_sql"
+    return "handle_unsafe"
 
 
 def route_after_execution(state: AgentSchema) -> str:
@@ -49,6 +57,7 @@ def build_graph():
         route_after_validation,
         {
             "execute_sql": "execute_sql",
+            "generate_sql": "generate_sql",
             "handle_unsafe": "handle_unsafe",
         },
     )

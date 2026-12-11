@@ -11,6 +11,7 @@ from __future__ import annotations
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -81,15 +82,54 @@ class PipelineTest(unittest.TestCase):
         self.assertIn("customer_count", result["sql_query_execution_result"])
 
     def test_unsafe_sql_is_refused_and_database_untouched(self) -> None:
-        result, _ = self.run_graph(["DROP TABLE customers;"])
+        result, fake = self.run_graph(["DROP TABLE customers;"])
 
         self.assertEqual(result["is_safe"], "No")
         self.assertIn("read-only", result["final_answer"])
-        self.assertEqual(result["sql_attempts"], 1)
+        self.assertEqual(result["sql_attempts"], 3)
+        self.assertEqual(fake.sql_calls, 3)
 
-        with connect(self.db_path) as conn:
+        with closing(connect(self.db_path)) as conn:
             count = conn.execute("SELECT COUNT(*) FROM customers").fetchone()[0]
         self.assertEqual(count, 8)
+
+    def test_unsafe_sql_is_retried_and_then_succeeds(self) -> None:
+        result, fake = self.run_graph(
+            [
+                "DROP TABLE customers;",
+                "SELECT COUNT(*) AS customer_count FROM customers;",
+            ]
+        )
+
+        self.assertEqual(result["sql_attempts"], 2)
+        self.assertEqual(result["is_safe"], "Yes")
+        self.assertEqual(result["sql_error"], "")
+        self.assertEqual(result["final_answer"], "There are 8 customers.")
+        self.assertEqual(fake.sql_calls, 2)
+        self.assertIn("was rejected", fake.prompts[-2])
+
+    def test_repeated_unsafe_sql_stops_after_three_attempts(self) -> None:
+        result, fake = self.run_graph(["DELETE FROM customers;"])
+
+        self.assertEqual(result["sql_attempts"], 3)
+        self.assertEqual(result["is_safe"], "No")
+        self.assertIn("read-only", result["final_answer"])
+        self.assertEqual(fake.sql_calls, 3)
+
+    def test_empty_response_is_retried(self) -> None:
+        result, fake = self.run_graph(
+            [
+                "",
+                "SELECT COUNT(*) AS customer_count FROM customers;",
+            ]
+        )
+
+        self.assertEqual(result["sql_attempts"], 2)
+        self.assertEqual(result["is_safe"], "Yes")
+        self.assertEqual(result["sql_error"], "")
+        self.assertEqual(result["final_answer"], "There are 8 customers.")
+        self.assertEqual(fake.sql_calls, 2)
+        self.assertIn("was rejected", fake.prompts[-2])
 
     def test_failed_sql_retries_with_error_feedback(self) -> None:
         result, fake = self.run_graph(
