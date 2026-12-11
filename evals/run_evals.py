@@ -13,12 +13,14 @@ Two modes:
     (agent)   Run the real LangGraph pipeline and score the generated SQL.
               Requires GROQ_API_KEY.
 
-Both modes print a breakdown per category and per difficulty.
+Both modes print a breakdown per category and per difficulty, and
+--json-out writes the same per-case data (result, latency, SQL) to a file.
 
 Examples:
     python evals/run_evals.py --fixed
     python evals/run_evals.py --limit 5
     python evals/run_evals.py --id top_country_revenue --verbose
+    python evals/run_evals.py --json-out report.json
 """
 
 from __future__ import annotations
@@ -101,58 +103,85 @@ def print_failure(
         print(f"      sql:      {sql}")
 
 
-def run_fixed(cases: list[dict], db_path: Path, *, verbose: bool) -> int:
+def run_fixed(
+    cases: list[dict],
+    db_path: Path,
+    *,
+    verbose: bool,
+    records: list[dict] | None = None,
+) -> int:
     print(f"Mode: fixed reference SQL (no LLM)\nDatabase: {db_path}\n")
     passed = 0
-    records: list[dict] = []
+    records = records if records is not None else []
 
     for case in cases:
+        started = time.perf_counter()
+        case_passed = False
+        error = ""
+
         is_safe, reason = check_sql_safety(case["reference_sql"])
         if not is_safe:
+            error = reason
             print_failure(case, expected=case["expected"], actual=[], error=reason)
-            records.append(_record(case, passed=False))
-            continue
-
-        result = execute_query(case["reference_sql"], db_path)
-        if result["error"]:
-            print_failure(
-                case,
-                expected=case["expected"],
-                actual=[],
-                error=result["error"],
-                sql=case["reference_sql"],
-            )
-            records.append(_record(case, passed=False))
-            continue
-
-        actual = rows_from_result(result)
-        expected = [tuple(row) for row in case["expected"]]
-        if _signature(actual) == _signature(expected):
-            passed += 1
-            print(f"PASS  {case['id']}")
-            if verbose:
-                print(f"      sql: {case['reference_sql']}")
         else:
-            print_failure(
-                case,
-                expected=expected,
-                actual=actual,
-                sql=case["reference_sql"],
-            )
+            result = execute_query(case["reference_sql"], db_path)
+            if result["error"]:
+                error = result["error"]
+                print_failure(
+                    case,
+                    expected=case["expected"],
+                    actual=[],
+                    error=result["error"],
+                    sql=case["reference_sql"],
+                )
+            else:
+                actual = rows_from_result(result)
+                expected = [tuple(row) for row in case["expected"]]
+                case_passed = _signature(actual) == _signature(expected)
+                if case_passed:
+                    passed += 1
+                    print(f"PASS  {case['id']}")
+                    if verbose:
+                        print(f"      sql: {case['reference_sql']}")
+                else:
+                    print_failure(
+                        case,
+                        expected=expected,
+                        actual=actual,
+                        sql=case["reference_sql"],
+                    )
 
-        records.append(_record(case, passed=_signature(actual) == _signature(expected)))
+        records.append(
+            _record(
+                case,
+                passed=case_passed,
+                latency_ms=(time.perf_counter() - started) * 1000,
+                sql=case["reference_sql"],
+                error=error,
+            )
+        )
 
     return _summary(passed, len(cases), records)
 
 
-def run_agent(cases: list[dict], db_path: Path, *, verbose: bool, delay: float) -> int:
+def run_agent(
+    cases: list[dict],
+    db_path: Path,
+    *,
+    verbose: bool,
+    delay: float,
+    records: list[dict] | None = None,
+) -> int:
     print(f"Mode: full agent\nDatabase: {db_path}\n")
     app = build_graph()
     passed = 0
-    records: list[dict] = []
+    records = records if records is not None else []
 
     for index, case in enumerate(cases):
+        started = time.perf_counter()
         case_passed = False
+        case_sql = ""
+        case_error = ""
         try:
             state = app.invoke(
                 {"user_question": case["question"], "db_path": str(db_path)}
@@ -165,11 +194,13 @@ def run_agent(cases: list[dict], db_path: Path, *, verbose: bool, delay: float) 
             sql_error = str(field(state, "sql_error"))
             is_safe = str(field(state, "is_safe"))
 
+            case_sql = sql
             error = ""
             if is_safe != "Yes":
                 error = f"query rejected: {field(state, 'safety_reason')}"
             elif sql_error:
                 error = sql_error
+            case_error = error
 
             if not error and _signature(actual) == _signature(expected):
                 case_passed = True
@@ -186,9 +217,18 @@ def run_agent(cases: list[dict], db_path: Path, *, verbose: bool, delay: float) 
                     error=error,
                 )
         except Exception as exc:  # keep the run going when one case fails
+            case_error = str(exc)
             print_failure(case, expected=case["expected"], actual=[], error=str(exc))
 
-        records.append(_record(case, passed=case_passed))
+        records.append(
+            _record(
+                case,
+                passed=case_passed,
+                latency_ms=(time.perf_counter() - started) * 1000,
+                sql=case_sql,
+                error=case_error,
+            )
+        )
 
         if delay and index < len(cases) - 1:
             time.sleep(delay)
@@ -196,14 +236,34 @@ def run_agent(cases: list[dict], db_path: Path, *, verbose: bool, delay: float) 
     return _summary(passed, len(cases), records)
 
 
-def _record(case: dict, *, passed: bool) -> dict:
+def _record(
+    case: dict,
+    *,
+    passed: bool,
+    latency_ms: float = 0.0,
+    sql: str = "",
+    error: str = "",
+) -> dict:
     """Build the per-case record used by the summary and the JSON report."""
     return {
         "id": case.get("id", "?"),
         "category": case.get("category", "uncategorized"),
         "difficulty": case.get("difficulty", "unknown"),
         "passed": passed,
+        "latency_ms": round(latency_ms, 1),
+        "sql": sql,
+        "error": error,
     }
+
+
+def _write_json_report(records: list[dict], path: Path) -> None:
+    """Write the per-case records to a JSON report."""
+    if path.parent != Path(""):
+        path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(records, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    print(f"[report] Wrote {len(records)} case(s) to {path}")
 
 
 def _print_breakdown(records: list[dict], key: str) -> None:
@@ -268,6 +328,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Print SQL for passing cases too.",
     )
+    parser.add_argument(
+        "--json-out",
+        default=None,
+        metavar="PATH",
+        help="Write a JSON report of the run (per case: result, latency, SQL).",
+    )
     return parser.parse_args(argv)
 
 
@@ -288,9 +354,19 @@ def main(argv: list[str] | None = None) -> int:
         init_sample_db(db_path)
         print(f"[init] Created sample database at {db_path}\n", file=sys.stderr)
 
+    records: list[dict] = []
+
     if args.fixed:
-        return run_fixed(cases, db_path, verbose=args.verbose)
-    return run_agent(cases, db_path, verbose=args.verbose, delay=args.delay)
+        exit_code = run_fixed(cases, db_path, verbose=args.verbose, records=records)
+    else:
+        exit_code = run_agent(
+            cases, db_path, verbose=args.verbose, delay=args.delay, records=records
+        )
+
+    if args.json_out:
+        _write_json_report(records, Path(args.json_out))
+
+    return exit_code
 
 
 if __name__ == "__main__":
