@@ -107,7 +107,7 @@ def ask(
     if show_result:
         raw = _field(state, "sql_query_execution_result") or "{}"
         try:
-            pretty = json.dumps(json.loads(raw), indent=2, ensure_ascii=False)
+            pretty = json.dumps(json.loads(str(raw)), indent=2, ensure_ascii=False)
         except (TypeError, json.JSONDecodeError):
             pretty = str(raw)
         print(f"\nResult:\n{pretty}")

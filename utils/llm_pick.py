@@ -10,6 +10,7 @@ import os
 
 from dotenv import load_dotenv
 from langchain_groq import ChatGroq
+from pydantic import SecretStr
 
 load_dotenv()
 
@@ -74,7 +75,7 @@ def pick_llm(level: str) -> ChatGroq:
     return ChatGroq(
         model=model,
         temperature=0,
-        api_key=api_key,
+        api_key=SecretStr(api_key),
         max_tokens=MAX_TOKENS,
         timeout=REQUEST_TIMEOUT_S,
         max_retries=MAX_RETRIES,

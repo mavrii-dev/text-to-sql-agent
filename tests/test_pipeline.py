@@ -22,16 +22,10 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from agents.graph import build_graph  # noqa: E402
-from main import ask  # noqa: E402
 from agents.sql_analyst import execute_sql  # noqa: E402
+from main import ask  # noqa: E402
 from models.schema import AgentSchema  # noqa: E402
 from tests.fake_llm import FakeLLM  # noqa: E402
-from utils.llm_pick import (  # noqa: E402
-    DEFAULT_MODELS,
-    pick_llm,
-    resolve_model,
-    sql_model_level,
-)
 from utils.database import (  # noqa: E402
     check_sql_safety,
     connect,
@@ -39,6 +33,12 @@ from utils.database import (  # noqa: E402
     format_result_for_prompt,
     get_db_schema,
     init_sample_db,
+)
+from utils.llm_pick import (  # noqa: E402
+    DEFAULT_MODELS,
+    pick_llm,
+    resolve_model,
+    sql_model_level,
 )
 
 
@@ -136,16 +136,18 @@ class PipelineTest(unittest.TestCase):
             return False, "forced failure"
 
         fake = FakeLLM(["SELECT COUNT(*) AS customer_count FROM customers;"])
-        with patch("agents.sql_analyst.pick_llm", side_effect=lambda level: fake):
-            with patch("agents.sql_analyst.check_sql_safety", side_effect=flaky_check):
-                with patch("agents.sql_analyst.execute_query") as mock_execute:
-                    app = build_graph()
-                    result = app.invoke(
-                        {
-                            "user_question": "How many customers are there?",
-                            "db_path": str(self.db_path),
-                        }
-                    )
+        with (
+            patch("agents.sql_analyst.pick_llm", side_effect=lambda level: fake),
+            patch("agents.sql_analyst.check_sql_safety", side_effect=flaky_check),
+            patch("agents.sql_analyst.execute_query") as mock_execute,
+        ):
+            app = build_graph()
+            result = app.invoke(
+                {
+                    "user_question": "How many customers are there?",
+                    "db_path": str(self.db_path),
+                }
+            )
 
         mock_execute.assert_not_called()
         self.assertEqual(result["is_safe"], "No")
@@ -354,9 +356,8 @@ class ExecuteSqlGuardTest(unittest.TestCase):
     def test_unsafe_query_is_never_executed(self) -> None:
         with patch(
             "agents.sql_analyst.check_sql_safety", return_value=(False, "nope")
-        ):
-            with patch("agents.sql_analyst.execute_query") as mock_execute:
-                update = execute_sql(self.state())
+        ), patch("agents.sql_analyst.execute_query") as mock_execute:
+            update = execute_sql(self.state())
 
         mock_execute.assert_not_called()
         self.assertEqual(update["sql_error"], "safety check failed: nope")
@@ -373,11 +374,10 @@ class ExecuteSqlGuardTest(unittest.TestCase):
 
         with patch(
             "agents.sql_analyst.check_sql_safety", return_value=(True, "ok")
-        ):
-            with patch(
-                "agents.sql_analyst.execute_query", return_value=payload
-            ) as mock_execute:
-                update = execute_sql(self.state())
+        ), patch(
+            "agents.sql_analyst.execute_query", return_value=payload
+        ) as mock_execute:
+            update = execute_sql(self.state())
 
         mock_execute.assert_called_once()
         self.assertEqual(update["sql_error"], "")

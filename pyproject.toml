@@ -9,3 +9,26 @@ dependencies = [
     "pydantic>=2.13.5",
     "python-dotenv>=1.2.3",
 ]
+
+[dependency-groups]
+dev = [
+    "mypy>=2.4.1",
+    "ruff>=0.17.7",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+no_implicit_optional = true
+mypy_path = "."
+explicit_package_bases = true
+exclude = ["^\\.venv/", "^\\.minimax/"]
