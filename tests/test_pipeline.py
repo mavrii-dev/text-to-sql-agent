@@ -200,6 +200,44 @@ class SafetyTest(unittest.TestCase):
                 self.assertFalse(is_safe)
                 self.assertTrue(reason)
 
+    def test_allows_keywords_inside_string_literals(self) -> None:
+        for sql in (
+            "SELECT * FROM customers WHERE name = 'Delete Me'",
+            "SELECT 'update' AS action",
+            "SELECT 'drop table' AS msg",
+        ):
+            with self.subTest(sql=sql):
+                is_safe, reason = check_sql_safety(sql)
+                self.assertTrue(is_safe, reason)
+
+    def test_ignores_keywords_inside_comments(self) -> None:
+        for sql in (
+            "-- delete everything\nSELECT 1",
+            "SELECT 1 /* drop table customers */",
+            "SELECT 1 -- drop table customers",
+        ):
+            with self.subTest(sql=sql):
+                is_safe, reason = check_sql_safety(sql)
+                self.assertTrue(is_safe, reason)
+
+    def test_semicolon_inside_a_literal_is_not_a_second_statement(self) -> None:
+        is_safe, reason = check_sql_safety("SELECT 'a;b' AS label FROM notes")
+        self.assertTrue(is_safe, reason)
+
+    def test_still_rejects_dangerous_statements(self) -> None:
+        for sql in (
+            "DELETE FROM customers",
+            "SELECT 1; DROP TABLE customers",
+            "PRAGMA table_info(x)",
+            "CREATE TABLE x (id INTEGER)",
+            "UPDATE customers SET name = 'x'",
+            "DROP TABLE customers",
+        ):
+            with self.subTest(sql=sql):
+                is_safe, reason = check_sql_safety(sql)
+                self.assertFalse(is_safe)
+                self.assertTrue(reason)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

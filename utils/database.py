@@ -30,6 +30,15 @@ _FORBIDDEN_KEYWORDS = re.compile(
     r"analyze)\b",
     re.IGNORECASE,
 )
+
+# String literals, quoted names and comments are blanked out before the
+# keyword scan, so "WHERE name = 'Delete Me'" is not mistaken for a
+# DELETE statement.  Each removed region becomes a single space so that
+# neighbouring tokens cannot merge into one.
+_SQL_STRING_LITERAL = re.compile(r"'(?:[^']|'')*'")
+_SQL_QUOTED_NAME = re.compile(r'"(?:[^"]|"")*"')
+_SQL_BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
+_SQL_LINE_COMMENT = re.compile(r"--(?=[ \t\r\n]|$)[^\n]*")
 _FENCE_BLOCK = re.compile(r"```[^\n`]*\n(.*?)```", re.DOTALL)
 _FENCE_INLINE = re.compile(r"```(.*?)```", re.DOTALL)
 _SQL_KEYWORD_START = re.compile(r"\b(?:SELECT|WITH)\b", re.IGNORECASE)
@@ -73,21 +82,38 @@ def clean_sql(sql: str) -> str:
     return ""
 
 
+def _strip_literals_and_comments(sql: str) -> str:
+    """Blank out string literals and comments before the keyword scan."""
+    stripped = _SQL_STRING_LITERAL.sub(" ", sql)
+    stripped = _SQL_QUOTED_NAME.sub(" ", stripped)
+    stripped = _SQL_BLOCK_COMMENT.sub(" ", stripped)
+    return _SQL_LINE_COMMENT.sub(" ", stripped)
+
+
 def check_sql_safety(sql: str) -> tuple[bool, str]:
-    """Return ``(is_safe, reason)`` for a candidate SQL statement."""
+    """Return ``(is_safe, reason)`` for a candidate SQL statement.
+
+    The scan ignores string literals and comments, so a filter such as
+    ``name = 'Delete Me'`` is not mistaken for a DELETE statement, while a
+    real ``DROP TABLE`` still is.  A semicolon inside a literal does not
+    count as a second statement either.
+    """
     cleaned = clean_sql(sql)
 
     if not cleaned:
         return False, "The generated SQL is empty."
 
-    if ";" in cleaned:
+    scanned = _strip_literals_and_comments(cleaned)
+
+    if ";" in scanned:
         return False, "Multiple SQL statements are not allowed."
 
-    if _FORBIDDEN_KEYWORDS.search(cleaned):
-        keyword = _FORBIDDEN_KEYWORDS.search(cleaned).group(1).upper()
+    keyword_match = _FORBIDDEN_KEYWORDS.search(scanned)
+    if keyword_match is not None:
+        keyword = keyword_match.group(1).upper()
         return False, f"Only read-only queries are allowed (found {keyword})."
 
-    first_word = re.match(r"\s*([A-Za-z]+)", cleaned)
+    first_word = re.match(r"\s*([A-Za-z]+)", scanned)
     if not first_word or first_word.group(1).upper() not in {"SELECT", "WITH"}:
         return False, "Only SELECT or WITH queries are allowed."
 
