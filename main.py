@@ -49,6 +49,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Print the raw JSON query result (useful for debugging).",
     )
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="Show the full traceback when the agent fails, instead of a short message.",
+    )
     return parser.parse_args(argv)
 
 
@@ -74,14 +79,21 @@ def ask(
     *,
     show_sql: bool = False,
     show_result: bool = False,
+    debug: bool = False,
 ) -> int:
-    """Run one question through the graph and print the answer."""
+    """Run one question through the graph and print the answer.
+
+    With debug enabled the exception is re-raised, so the user sees the
+    full traceback instead of a short message.
+    """
     try:
         state = app.invoke({"user_question": question, "db_path": str(db_path)})
-    except (FileNotFoundError, RuntimeError) as exc:
-        print(f"Error: {exc}", file=sys.stderr)
-        return 1
-    except Exception as exc:  # API/database failures should not dump a traceback
+    except Exception as exc:
+        if debug:
+            raise
+        if isinstance(exc, (FileNotFoundError, RuntimeError)):
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
         print(f"Agent run failed: {exc}", file=sys.stderr)
         return 1
 
@@ -125,10 +137,16 @@ def main(argv: list[str] | None = None) -> int:
     try:
         app = build_graph()
     except Exception as exc:  # pragma: no cover - configuration errors
+        if args.debug:
+            raise
         print(f"Could not build the agent: {exc}", file=sys.stderr)
         return 1
 
-    options = {"show_sql": args.show_sql, "show_result": args.show_result}
+    options = {
+        "show_sql": args.show_sql,
+        "show_result": args.show_result,
+        "debug": args.debug,
+    }
 
     if args.question:
         return ask(app, " ".join(args.question), db_path, **options)

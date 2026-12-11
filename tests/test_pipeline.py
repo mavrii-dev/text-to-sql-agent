@@ -8,12 +8,13 @@ or network access:
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import sys
 import tempfile
 import unittest
-from contextlib import closing
+from contextlib import closing, redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
 
@@ -21,6 +22,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from agents.graph import build_graph  # noqa: E402
+from main import ask  # noqa: E402
 from agents.sql_analyst import execute_sql  # noqa: E402
 from models.schema import AgentSchema  # noqa: E402
 from tests.fake_llm import FakeLLM  # noqa: E402
@@ -215,6 +217,29 @@ class SampleDbTest(unittest.TestCase):
         with closing(connect(self.db_path)) as conn:
             customers = conn.execute("SELECT COUNT(*) FROM customers").fetchone()[0]
         self.assertEqual(customers, 9)
+
+
+class CliDebugTest(unittest.TestCase):
+    """--debug must surface the traceback instead of a short message."""
+
+    class FailingApp:
+        """An app stub that always fails."""
+
+        def invoke(self, payload: dict) -> dict:
+            raise ValueError("boom")
+
+    def test_debug_reraises_the_failure(self) -> None:
+        with self.assertRaises(ValueError):
+            ask(self.FailingApp(), "How many customers?", Path("db.db"), debug=True)
+
+    def test_without_debug_the_failure_is_reported(self) -> None:
+        stderr = io.StringIO()
+
+        with redirect_stderr(stderr):
+            exit_code = ask(self.FailingApp(), "How many customers?", Path("db.db"))
+
+        self.assertEqual(exit_code, 1)
+        self.assertIn("Agent run failed", stderr.getvalue())
 
 
 class FormatResultTest(unittest.TestCase):
