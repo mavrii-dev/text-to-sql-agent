@@ -31,6 +31,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Create and seed the sample e-commerce database, then use it.",
     )
     parser.add_argument(
+        "--no-force-init",
+        dest="force_init",
+        action="store_false",
+        help=(
+            "With --init-db, keep whatever is already in the database "
+            "instead of rebuilding the sample tables from scratch."
+        ),
+    )
+    parser.add_argument(
         "--show-sql",
         action="store_true",
         help="Print the generated SQL alongside the answer.",
@@ -43,10 +52,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def ensure_database(db_path: Path, *, force_init: bool) -> Path:
+def ensure_database(db_path: Path, *, init: bool, force: bool = True) -> Path:
     """Create the sample database when requested or when the file is missing."""
-    if force_init or not db_path.exists():
-        created = init_sample_db(db_path)
+    if init or not db_path.exists():
+        created = init_sample_db(db_path, force=force)
         print(f"[init] Sample database ready at {created}", file=sys.stderr)
         return created
     return db_path
@@ -111,7 +120,7 @@ def interactive(app, db_path: Path, **options) -> int:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     db_path = Path(args.db).expanduser().resolve()
-    db_path = ensure_database(db_path, force_init=args.init_db)
+    db_path = ensure_database(db_path, init=args.init_db, force=args.force_init)
 
     try:
         app = build_graph()

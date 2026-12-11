@@ -14,6 +14,7 @@ import json
 import random
 import re
 import sqlite3
+from contextlib import closing
 from datetime import date, timedelta
 from pathlib import Path
 from urllib.parse import quote
@@ -232,12 +233,28 @@ PRODUCTS = [
 ORDER_STATUSES = ["completed", "completed", "shipped", "pending", "cancelled"]
 
 
-def init_sample_db(db_path: str | Path = DEFAULT_DB_PATH) -> Path:
-    """Create and seed the sample e-commerce database if it does not exist."""
+# The four sample tables, in an order that respects foreign keys.
+SAMPLE_TABLES = ("order_items", "orders", "products", "customers")
+
+
+def init_sample_db(
+    db_path: str | Path = DEFAULT_DB_PATH, *, force: bool = False
+) -> Path:
+    """Create and seed the sample e-commerce database.
+
+    By default the tables are created when missing and seeded only when they
+    are empty.  With force=True the four sample tables are dropped and
+    rebuilt from scratch, which repairs a database left half-seeded by an
+    earlier crash.
+    """
     path = Path(db_path).expanduser().resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
 
     with connect(path, read_only=False) as conn:
+        if force:
+            for table in SAMPLE_TABLES:
+                conn.execute(f"DROP TABLE IF EXISTS {_quote_identifier(table)}")
+
         conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS customers (

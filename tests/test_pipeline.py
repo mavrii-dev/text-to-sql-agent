@@ -147,6 +147,58 @@ class PipelineTest(unittest.TestCase):
         self.assertIn("no such table: missing_table", fake.prompts[-2])
 
 
+class SampleDbTest(unittest.TestCase):
+    """Seeding behaviour of the sample database."""
+
+    def setUp(self) -> None:
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.db_path = Path(self._tmpdir.name) / "sample.db"
+
+    def tearDown(self) -> None:
+        self._tmpdir.cleanup()
+
+    def add_customer(self, customer_id: int = 99) -> None:
+        with closing(connect(self.db_path, read_only=False)) as conn:
+            conn.execute(
+                "INSERT INTO customers (id, name, email, country, signup_date) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (customer_id, "Zoe Test", "zoe@example.com", "Nowhere", "2024-01-01"),
+            )
+            conn.commit()
+
+    def test_init_creates_and_seeds_the_database(self) -> None:
+        init_sample_db(self.db_path)
+
+        with closing(connect(self.db_path)) as conn:
+            customers = conn.execute("SELECT COUNT(*) FROM customers").fetchone()[0]
+            orders = conn.execute("SELECT COUNT(*) FROM orders").fetchone()[0]
+        self.assertEqual(customers, 8)
+        self.assertEqual(orders, 17)
+
+    def test_force_rebuilds_a_partially_seeded_database(self) -> None:
+        init_sample_db(self.db_path)
+        self.add_customer()
+
+        init_sample_db(self.db_path, force=True)
+
+        with closing(connect(self.db_path)) as conn:
+            names = [row[0] for row in conn.execute("SELECT name FROM customers")]
+            orders = conn.execute("SELECT COUNT(*) FROM orders").fetchone()[0]
+        self.assertEqual(len(names), 8)
+        self.assertNotIn("Zoe Test", names)
+        self.assertEqual(orders, 17)
+
+    def test_without_force_existing_rows_are_kept(self) -> None:
+        init_sample_db(self.db_path)
+        self.add_customer()
+
+        init_sample_db(self.db_path)
+
+        with closing(connect(self.db_path)) as conn:
+            customers = conn.execute("SELECT COUNT(*) FROM customers").fetchone()[0]
+        self.assertEqual(customers, 9)
+
+
 class SafetyTest(unittest.TestCase):
     def test_allows_select_and_with(self) -> None:
         self.assertTrue(check_sql_safety("SELECT * FROM customers")[0])
