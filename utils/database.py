@@ -29,6 +29,12 @@ MAX_RESULT_ROWS = 100
 DEFAULT_QUERY_TIMEOUT_S = 5.0
 _PROGRESS_INTERVAL = 1000
 
+# A column is described with its possible values when it has few distinct
+# ones.  Above this count the column is too varied to be worth listing.
+MAX_VALUE_HINT_DISTINCT = 12
+# Average value length above which a column counts as free text.
+_MAX_VALUE_HINT_LENGTH = 10
+
 _FORBIDDEN_KEYWORDS = re.compile(
     r"\b(insert|update|delete|drop|alter|create|replace|attach|detach|"
     r"pragma|vacuum|truncate|grant|revoke|begin|commit|rollback|reindex|"
@@ -157,8 +163,50 @@ def _quote_identifier(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
+def _is_numeric_column(declared_type: str) -> bool:
+    """Return True for columns that hold numbers rather than text."""
+    upper = (declared_type or "").upper()
+    return any(
+        token in upper
+        for token in ("INT", "REAL", "FLOA", "DOUB", "NUM", "DEC", "BLOB")
+    )
+
+
+def _value_hint(
+    conn: sqlite3.Connection, table: str, column: sqlite3.Row, row_count: int
+) -> str:
+    """Return a VALUES hint line for a low-cardinality column.
+
+    Listing the values a column can hold helps the model write exact
+    filters.  Columns with many distinct values are skipped, and so are
+    free-text columns such as names or e-mail addresses: either every row
+    has its own value or the values are long strings.
+    """
+    if _is_numeric_column(column["type"]):
+        return ""
+
+    rows = conn.execute(
+        f"SELECT DISTINCT {_quote_identifier(column['name'])} "
+        f"FROM {_quote_identifier(table)} LIMIT {MAX_VALUE_HINT_DISTINCT + 1}"
+    ).fetchall()
+
+    if not rows or len(rows) > MAX_VALUE_HINT_DISTINCT:
+        return ""
+
+    values = [row[0] for row in rows if row[0] is not None]
+    if not values or not all(isinstance(value, str) for value in values):
+        return ""
+
+    average_length = sum(len(value) for value in values) / len(values)
+    if len(values) >= row_count and average_length > _MAX_VALUE_HINT_LENGTH:
+        return ""
+
+    rendered = ", ".join(f"'{value}'" for value in sorted(values))
+    return f'  - VALUES "{column["name"]}" (distinct {len(values)}): {rendered}'
+
+
 def get_db_schema(db_path: str | Path = DEFAULT_DB_PATH) -> str:
-    """Describe tables, columns, foreign keys, and row counts as plain text."""
+    """Describe tables, columns, foreign keys, row counts, and value hints."""
     with closing(connect(db_path)) as conn:
         tables = [
             row[0]
@@ -177,7 +225,8 @@ def get_db_schema(db_path: str | Path = DEFAULT_DB_PATH) -> str:
             row_count = conn.execute(f"SELECT COUNT(*) FROM {quoted}").fetchone()[0]
             lines.append(f'TABLE "{table}" ({row_count} rows)')
 
-            for column in conn.execute(f"PRAGMA table_info({quoted})"):
+            columns = list(conn.execute(f"PRAGMA table_info({quoted})"))
+            for column in columns:
                 suffix = " PRIMARY KEY" if column["pk"] else ""
                 not_null = " NOT NULL" if column["notnull"] else ""
                 lines.append(
@@ -189,6 +238,11 @@ def get_db_schema(db_path: str | Path = DEFAULT_DB_PATH) -> str:
                     f'  - FOREIGN KEY "{fk["from"]}" REFERENCES '
                     f'"{fk["table"]}"("{fk["to"]}")'
                 )
+
+            for column in columns:
+                hint = _value_hint(conn, table, column, row_count)
+                if hint:
+                    lines.append(hint)
 
         return "\n".join(lines)
 

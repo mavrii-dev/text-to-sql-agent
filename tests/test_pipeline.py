@@ -26,6 +26,7 @@ from utils.database import (  # noqa: E402
     check_sql_safety,
     connect,
     execute_query,
+    get_db_schema,
     init_sample_db,
 )
 
@@ -205,6 +206,34 @@ class SampleDbTest(unittest.TestCase):
         with closing(connect(self.db_path)) as conn:
             customers = conn.execute("SELECT COUNT(*) FROM customers").fetchone()[0]
         self.assertEqual(customers, 9)
+
+
+class SchemaTest(unittest.TestCase):
+    """The schema description has to help the model write exact filters."""
+
+    def setUp(self) -> None:
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.db_path = Path(self._tmpdir.name) / "test.db"
+        init_sample_db(self.db_path)
+
+    def tearDown(self) -> None:
+        self._tmpdir.cleanup()
+
+    def test_low_cardinality_columns_get_value_hints(self) -> None:
+        schema = get_db_schema(self.db_path)
+
+        self.assertIn('VALUES "status"', schema)
+        self.assertIn("'completed'", schema)
+        self.assertIn('VALUES "category"', schema)
+        self.assertIn("'Electronics'", schema)
+
+    def test_free_text_and_numeric_columns_are_not_listed(self) -> None:
+        schema = get_db_schema(self.db_path)
+
+        self.assertNotIn('VALUES "name"', schema)
+        self.assertNotIn('VALUES "email"', schema)
+        self.assertNotIn('VALUES "unit_price"', schema)
+        self.assertNotIn('VALUES "quantity"', schema)
 
 
 class ExecuteSqlGuardTest(unittest.TestCase):
