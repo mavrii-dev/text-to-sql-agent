@@ -31,6 +31,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Create and seed the sample e-commerce database, then use it.",
     )
     parser.add_argument(
+        "--no-force-init",
+        dest="force_init",
+        action="store_false",
+        help=(
+            "With --init-db, keep whatever is already in the database "
+            "instead of rebuilding the sample tables from scratch."
+        ),
+    )
+    parser.add_argument(
         "--show-sql",
         action="store_true",
         help="Print the generated SQL alongside the answer.",
@@ -40,13 +49,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Print the raw JSON query result (useful for debugging).",
     )
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="Show the full traceback when the agent fails, instead of a short message.",
+    )
     return parser.parse_args(argv)
 
 
-def ensure_database(db_path: Path, *, force_init: bool) -> Path:
+def ensure_database(db_path: Path, *, init: bool, force: bool = True) -> Path:
     """Create the sample database when requested or when the file is missing."""
-    if force_init or not db_path.exists():
-        created = init_sample_db(db_path)
+    if init or not db_path.exists():
+        created = init_sample_db(db_path, force=force)
         print(f"[init] Sample database ready at {created}", file=sys.stderr)
         return created
     return db_path
@@ -65,14 +79,21 @@ def ask(
     *,
     show_sql: bool = False,
     show_result: bool = False,
+    debug: bool = False,
 ) -> int:
-    """Run one question through the graph and print the answer."""
+    """Run one question through the graph and print the answer.
+
+    With debug enabled the exception is re-raised, so the user sees the
+    full traceback instead of a short message.
+    """
     try:
         state = app.invoke({"user_question": question, "db_path": str(db_path)})
-    except (FileNotFoundError, RuntimeError) as exc:
-        print(f"Error: {exc}", file=sys.stderr)
-        return 1
-    except Exception as exc:  # API/database failures should not dump a traceback
+    except Exception as exc:
+        if debug:
+            raise
+        if isinstance(exc, (FileNotFoundError, RuntimeError)):
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
         print(f"Agent run failed: {exc}", file=sys.stderr)
         return 1
 
@@ -86,7 +107,7 @@ def ask(
     if show_result:
         raw = _field(state, "sql_query_execution_result") or "{}"
         try:
-            pretty = json.dumps(json.loads(raw), indent=2, ensure_ascii=False)
+            pretty = json.dumps(json.loads(str(raw)), indent=2, ensure_ascii=False)
         except (TypeError, json.JSONDecodeError):
             pretty = str(raw)
         print(f"\nResult:\n{pretty}")
@@ -111,15 +132,21 @@ def interactive(app, db_path: Path, **options) -> int:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     db_path = Path(args.db).expanduser().resolve()
-    db_path = ensure_database(db_path, force_init=args.init_db)
+    db_path = ensure_database(db_path, init=args.init_db, force=args.force_init)
 
     try:
         app = build_graph()
     except Exception as exc:  # pragma: no cover - configuration errors
+        if args.debug:
+            raise
         print(f"Could not build the agent: {exc}", file=sys.stderr)
         return 1
 
-    options = {"show_sql": args.show_sql, "show_result": args.show_result}
+    options = {
+        "show_sql": args.show_sql,
+        "show_result": args.show_result,
+        "debug": args.debug,
+    }
 
     if args.question:
         return ask(app, " ".join(args.question), db_path, **options)

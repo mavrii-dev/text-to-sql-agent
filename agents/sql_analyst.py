@@ -16,7 +16,7 @@ from utils.database import (
     format_result_for_prompt,
     get_db_schema,
 )
-from utils.llm_pick import pick_llm
+from utils.llm_pick import pick_llm, sql_model_level
 
 MAX_SQL_ATTEMPTS = 3
 
@@ -96,9 +96,7 @@ def curate_question(state: AgentSchema) -> dict:
 def build_context(state: AgentSchema) -> dict:
     """Introspect the database and build the SQL-generation context."""
     schema = get_db_schema(state.db_path)
-    context = f"Schema:\n{schema}\n\nQuestion: {state.curated_question}"
-
-    return {"db_schema": schema, "prompt_context": context}
+    return {"db_schema": schema}
 
 
 def generate_sql(state: AgentSchema) -> dict:
@@ -111,8 +109,14 @@ def generate_sql(state: AgentSchema) -> dict:
             f"Database error: {state.sql_error}\n"
             f"Write a corrected query.\n"
         )
+    elif state.safety_rejected and state.safety_reason:
+        feedback = (
+            f"\nThe previous attempt was rejected: {state.safety_reason}\n"
+            f"Previous SQL: {state.generated_sql_query}\n"
+            f"Write a safe, read-only SELECT/WITH query.\n"
+        )
 
-    llm = pick_llm("medium")
+    llm = pick_llm(sql_model_level())
     response = llm.invoke(
         SQL_PROMPT.format(
             schema=state.db_schema,
@@ -126,6 +130,7 @@ def generate_sql(state: AgentSchema) -> dict:
         "sql_attempts": state.sql_attempts + 1,
         "sql_error": "",
         "safety_reason": "",
+        "safety_rejected": False,
         "is_safe": "No",
     }
 
@@ -136,11 +141,35 @@ def validate_sql(state: AgentSchema) -> dict:
     return {
         "is_safe": "Yes" if is_safe else "No",
         "safety_reason": reason,
+        "safety_rejected": not is_safe,
     }
 
 
 def execute_sql(state: AgentSchema) -> dict:
-    """Run the validated query and store its JSON-encoded result."""
+    """Run the validated query and store its JSON-encoded result.
+
+    The safety check runs a second time here.  Validation lives in its own
+    node, but a future rewiring of the graph must not be able to skip it,
+    so nothing is executed until the statement passes the check again.
+    """
+    is_safe, reason = check_sql_safety(state.generated_sql_query)
+    if not is_safe:
+        error = f"safety check failed: {reason}"
+        return {
+            "sql_query_execution_result": json.dumps(
+                {
+                    "columns": [],
+                    "rows": [],
+                    "row_count": 0,
+                    "truncated": False,
+                    "error": error,
+                },
+                default=str,
+            ),
+            "sql_error": error,
+            "is_safe": "No",
+        }
+
     result = execute_query(state.generated_sql_query, state.db_path)
     return {
         "sql_query_execution_result": json.dumps(result, default=str),

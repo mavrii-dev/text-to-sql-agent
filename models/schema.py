@@ -32,10 +32,6 @@ class AgentSchema(BaseModel):
         default="",
         description="Human-readable description of the database schema",
     )
-    prompt_context: str = Field(
-        default="",
-        description="Prompt context (schema + question) used for SQL generation",
-    )
 
     generated_sql_query: str = Field(
         default="",
@@ -48,6 +44,10 @@ class AgentSchema(BaseModel):
     safety_reason: str = Field(
         default="",
         description="Why the generated SQL was accepted or rejected",
+    )
+    safety_rejected: bool = Field(
+        default=False,
+        description="Whether the last validation rejected the query as unsafe",
     )
 
     sql_query_execution_result: str = Field(
