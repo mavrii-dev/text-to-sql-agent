@@ -36,6 +36,10 @@ _PROGRESS_INTERVAL = 1000
 MAX_VALUE_HINT_DISTINCT = 12
 # Average value length above which a column counts as free text.
 _MAX_VALUE_HINT_LENGTH = 10
+# Tables larger than this are not scanned for value hints: the lookup is
+# a per-column scan, and a table that big rarely has a low-cardinality
+# column worth listing.
+MAX_VALUE_HINT_ROWS = 10_000
 
 _FORBIDDEN_KEYWORDS = re.compile(
     r"\b(insert|update|delete|drop|alter|create|replace|attach|detach|"
@@ -185,6 +189,9 @@ def _value_hint(
     has its own value or the values are long strings.
     """
     if _is_numeric_column(column["type"]):
+        return ""
+
+    if row_count > MAX_VALUE_HINT_ROWS:
         return ""
 
     rows = conn.execute(

@@ -343,6 +343,14 @@ class SchemaTest(unittest.TestCase):
         self.assertNotIn('VALUES "unit_price"', schema)
         self.assertNotIn('VALUES "quantity"', schema)
 
+    def test_large_tables_are_not_scanned_for_value_hints(self) -> None:
+        """The lookup is a per-column scan, so big tables are skipped."""
+        with patch("utils.database.MAX_VALUE_HINT_ROWS", 1):
+            schema = get_db_schema(self.db_path)
+
+        self.assertNotIn("VALUES", schema)
+        self.assertIn('TABLE "customers"', schema)
+
 
 class ExecuteSqlGuardTest(unittest.TestCase):
     """execute_sql must re-check the statement before running it."""
